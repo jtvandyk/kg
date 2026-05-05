@@ -2936,3 +2936,342 @@ You’ll know the modular approach is working when (a) your AI Search slice retr
 - Garijo et al., *Best Practices for Implementing FAIR Vocabularies and Ontologies on the Web*. Modular ontology design pattern, alignment file conventions.
 - Neo4j Labs, *neosemantics (n10s) — Importing Ontologies*. The `n10s.onto.import.fetch` and `n10s.nsprefixes.add` operations used in Stage 6.
 - Neo4j, *Spatial values and Point indexes*. The Neo4j 5+ point-index pattern used in Stage 6 for sub-100ms geographic queries.
+
+-----
+
+## Part K. Integrating Structured Event Datasets (ACLED, GTD, POLECAT)
+
+This part addresses how to integrate pre-curated structured event datasets — ACLED, the Global Terrorism Database, POLECAT, UCDP-GED — into the pipeline alongside text extraction. The core conceptual move is that these datasets are not extraction sources, they are *triple sources*. The triples have already been extracted (by professional coders working from news articles, often the same articles your pipeline processes); your job is to *ingest, align, and de-duplicate* rather than re-extract.
+
+The deeper point: ACLED in particular plays two distinct roles in a mature pipeline — as a triple source feeding the graph, and as an evaluation reference validating the text extractor. These roles complement rather than compete, but they have to be designed together because they interact in the graph.
+
+### K.1 Why this is different from everything in Parts D–J
+
+Up to this point the pipeline has assumed unstructured text input: news articles → chunks → LLM extraction → triples. Structured datasets break that assumption. ACLED publishes a CSV (or JSON via API) where each row already encodes an event with actors, location, date, type, and source URLs. There’s nothing to extract from text — the extraction was done by ACLED’s coders.
+
+This means three things change:
+
+**No LLM is involved.** No anchor discovery, no slicing, no grounding, no corroboration. The pipeline is pure deterministic transformation: row → triples. Cost drops by 3+ orders of magnitude per event; latency drops to whatever your CSV-parsing throughput is.
+
+**No grounding is needed.** ACLED’s coders already did corroboration (multi-source verification per event). Your Grounder and Corroborator stages are upstream of ingestion in the architectural sense — they apply to text extraction, not to structured ingestion. Triples flowing in from ACLED carry their own confidence signal in the form of source provenance.
+
+**The pipeline becomes parallel rather than sequential.** Two independent ingestion paths feed the same Neo4j graph: text extraction (Notebooks 1–5 from Part G) and structured ingestion (a new Notebook 6). They share infrastructure (Wikidata canonicalization, GeoNames place enrichment, n10s loading) but run on different schedules and against different sources.
+
+```
+Text path (existing):
+  News article → chunks → extract → ground → corroborate
+              → canonicalize → TTL → n10s → Neo4j
+                                          │
+                                          ▼
+                                   Same graph
+                                          ▲
+                                          │
+Structured path (new):
+  ACLED API → CSV rows → row-to-triple mapper
+            → canonicalize → TTL → n10s → Neo4j
+```
+
+The graph doesn’t know which path produced a given triple — except via the PROV-O lineage, which records exactly that.
+
+### K.2 The three patterns ACLED can play
+
+These are not mutually exclusive. A mature pipeline uses all three for different purposes.
+
+**Pattern 1: Parallel triple source.** Treat ACLED as a co-equal source of events flowing into the graph. Each ACLED row produces a SEM-shaped event node with full place/time/actor structure, joined to your existing graph via Wikidata QIDs (for actors) and GeoNames URIs (for places). Cost: low — deterministic mapping, no LLM. Value: 28 years of pre-curated event data populates your graph from day one.
+
+**Pattern 2: Evaluation reference.** Use ACLED’s coding as a validation signal for your text extractor. Join your news articles to ACLED on source URL; for each shared article, compare what your pipeline extracted against what ACLED’s coders extracted; compute agreement metrics. Cost: moderate — requires a comparison harness. Value: thousands of free evaluation points per week, complementing the small hand-curated gold set from Part H.
+
+**Pattern 3: Entity resolution authority.** Use ACLED’s actor identifiers as a canonicalization source for active-conflict-zone actors that don’t have Wikidata coverage. Extends your AI Search Job 4 (entity-aliases) to include ACLED actor records alongside Wikidata items and GeoNames places. Cost: small — alignment work between Wikidata QIDs and ACLED actor IDs. Value: better resolution for militias, rebel factions, and ad-hoc coalitions that Wikidata’s coverage handles unevenly.
+
+For a news pipeline focused on political/conflict events, **Patterns 1 and 3 are the practical defaults**. Pattern 2 is worth adding once the text extractor is mature enough that disagreement-with-ACLED is informative rather than noisy.
+
+### K.3 The honest assessment of ACLED as ground truth
+
+Pattern 2 deserves nuance. ACLED is a *high-quality, biased, finite reference* — better than the alternative (no validation source) but not the same thing as objective truth. Three strengths and three limits worth being explicit about:
+
+**Strengths:**
+
+- *Professional curation with documented methodology.* Coders trained against a ~100-page codebook; consistent inclusion criteria; published operational definitions of event types and actor types.
+- *Multi-source verification.* Events are corroborated across at least two independent sources where possible; `source` column lists the URLs.
+- *Stable identifiers across revisions.* Each event has a persistent `event_id_cnty`; revisions preserve the ID, so longitudinal evaluation is meaningful.
+- *Coverage at scale.* ~800,000 events from 1997 to present, updated weekly.
+
+**Limits:**
+
+- *Coverage bias.* ACLED focuses on political violence, demonstrations, and strategic developments in conflict-prone or politically tense countries. A general news pipeline that also covers business, technology, sports, or domestic non-conflict politics will have low overlap with ACLED.
+- *Temporal selection effects.* ACLED’s coverage of any given country improves over time as their source-monitoring expands. Comparing against 2010 ACLED vs. 2024 ACLED is comparing two different references.
+- *Categorization disagreement isn’t always pipeline error.* ACLED’s typology has specific operational definitions that may differ from PLOVER, CAMEO, or your `myorg:` event types. Some pipeline-vs-ACLED disagreements are typological, not factual, and both sides may be defensible.
+
+**The right framing**: ACLED complements rather than replaces your hand-curated gold set. The hand-curated set has perfect precision on 120–150 triples; ACLED has reasonable precision on the political-events subset of your corpus. Use both — strict precision baseline + broad coverage check.
+
+### K.4 The row-to-triple mapping
+
+This is the core deliverable for Pattern 1. ACLED’s CSV columns map onto your existing modular ontology vocabulary as follows:
+
+|ACLED column                          |Maps to                                                           |Notes                                                                                                                                             |
+|--------------------------------------|------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
+|`event_id_cnty`                       |The event IRI: `acled:event_{id}`                                 |Becomes the canonical IRI for the event node                                                                                                      |
+|`event_date`                          |`sem:hasTime "{date}"^^xsd:date`                                  |Date-precision only; ACLED doesn’t carry hours                                                                                                    |
+|`event_type`                          |`sem:eventType :{type}` via mapping                               |Maps to your event-type taxonomy (PLOVER if used)                                                                                                 |
+|`sub_event_type`                      |`myorg:eventSubtype`                                              |More specific than `event_type`                                                                                                                   |
+|`actor1`, `actor2`                    |Two `sem:hasActor` triples with `sem:roleType` Initiator/Recipient|Dyadic structure; ACLED’s `inter1`/`inter2` codes give actor types                                                                                |
+|`assoc_actor_1`, `assoc_actor_2`      |Additional `sem:hasActor` triples                                 |Less central actors associated with the event                                                                                                     |
+|`location` + `latitude` + `longitude` |A place node with `sem:hasPlace`, `geo:hasGeometry`, `geo:asWKT`  |Goes through your existing place-enrichment step                                                                                                  |
+|`country`, `admin1`, `admin2`         |`geo:sfWithin` chain to the country/admin levels                  |GeoNames hierarchy provides the parent feature URIs                                                                                               |
+|`region`                              |Used for filtering during ingestion, not stored as a triple       |ACLED’s regions are 13 broad geographic groupings                                                                                                 |
+|`interaction` (or `inter1` + `inter2`)|Combined with `sem:roleType` for actor categorization             |Maps to ACLED’s 8 actor types: State Forces, Rebel Forces, Militia Groups, Communal/Identity Groups, Rioters, Protesters, Civilians, Foreign/Other|
+|`fatalities`                          |`myorg:fatalities` literal on the event                           |Use `xsd:integer`; capture ACLED’s “estimated” flag if available                                                                                  |
+|`source`                              |`prov:wasDerivedFrom` chain to source articles                    |Multiple URLs; each becomes a `prov:Entity`                                                                                                       |
+|`source_scale`                        |`myorg:sourceScale` literal                                       |ACLED records source quality: National, International, etc.                                                                                       |
+|`notes`                               |`rdfs:comment` literal on the event                               |The free-text description; useful for human review                                                                                                |
+|`timestamp`                           |`prov:generatedAtTime` on the ingest activity                     |When ACLED last revised this row                                                                                                                  |
+
+A worked example (ACLED row → TTL):
+
+```turtle
+@prefix sem:   <http://semanticweb.cs.vu.nl/2009/11/sem/> .
+@prefix prov:  <http://www.w3.org/ns/prov#> .
+@prefix geo:   <http://www.opengis.net/ont/geosparql#> .
+@prefix gn:    <http://www.geonames.org/ontology#> .
+@prefix wd:    <http://www.wikidata.org/entity/> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix acled: <https://acleddata.com/api/event/> .
+@prefix :      <https://myorg.example/> .
+
+# The event node (default graph)
+acled:event_ETH59473 a sem:Event ;
+    sem:eventType :Battle ;
+    :eventSubtype :ArmedClash ;
+    sem:hasActor [ sem:roleType :Initiator ; a :actor_EthiopianGov ] ;
+    sem:hasActor [ sem:roleType :Recipient ; a :actor_TPLF ] ;
+    sem:hasPlace :place_Mekelle ;
+    sem:hasTime "2025-11-04"^^xsd:date ;
+    :fatalities 12 ;
+    :sourceScale :National ;
+    rdfs:comment "Government forces clashed with TPLF fighters near Mekelle..."@en .
+
+# Actor canonicalization (joined to Wikidata where possible, ACLED IDs otherwise)
+:actor_EthiopianGov a sem:Actor ;
+    rdfs:label "Government of Ethiopia"@en ;
+    owl:sameAs wd:Q129286 ;
+    :acledActorId "Government of Ethiopia (2018-)" .
+
+:actor_TPLF a sem:Actor ;
+    rdfs:label "Tigray People's Liberation Front"@en ;
+    owl:sameAs wd:Q43482008 ;
+    :acledActorId "TPLF: Tigray People's Liberation Front" .
+
+# Place node enriched via the existing post-extraction enrichment workflow
+:place_Mekelle a sem:Place, geo:Feature, gn:P.PPLA ;
+    rdfs:label "Mekelle"@en ;
+    owl:sameAs wd:Q189831 ;
+    owl:sameAs <https://sws.geonames.org/444179/> ;
+    geo:hasGeometry [ a geo:Geometry ;
+        geo:asWKT "POINT(39.4754 13.4967)"^^geo:wktLiteral ] ;
+    geo:sfWithin :place_TigrayRegion .
+
+# PROV-O lineage (urn:graph:source named graph)
+acled:event_ETH59473 prov:wasGeneratedBy :acled_ingest_act_42 ;
+    prov:wasDerivedFrom acled:source_ETH59473_a, acled:source_ETH59473_b .
+
+:acled_ingest_act_42 a prov:Activity ;
+    prov:used acled:row_ETH59473 ;
+    prov:wasAssociatedWith :acled_v2026_05 ;
+    prov:generatedAtTime "2026-05-04T03:14:22Z"^^xsd:dateTime .
+
+acled:row_ETH59473 a prov:Entity ;
+    :acledEventId "ETH59473" ;
+    :acledRowHash "sha256:abc..." ;
+    :acledRevisionDate "2026-05-04"^^xsd:date .
+
+acled:source_ETH59473_a a prov:Entity ;
+    :sourceUrl "https://reuters.com/world/africa/..." ;
+    :sourceScale :International .
+acled:source_ETH59473_b a prov:Entity ;
+    :sourceUrl "https://addisstandard.com/..." ;
+    :sourceScale :National .
+```
+
+Two things to notice:
+
+**The vocabulary is identical to your text-extraction output.** Same SEM, same GeoSPARQL, same Wikidata IRIs, same PROV-O. A Cypher query that traverses `(:Event)-[:HAS_ACTOR]->(:Actor)` returns both ACLED-ingested events and text-extracted events without distinction; if it wants to filter by source, it traverses to the PROV-O subgraph.
+
+**The `prov:wasAssociatedWith` agent is what marks ACLED-origin triples.** `:acled_v2026_05` is the agent identity for ACLED ingestion at that version; future revisions of ACLED data produce different agent IRIs. This is the same pattern as marking GPT-4-extracted triples vs. GPT-5-extracted triples — agent identity captures which “extractor” produced which triples, regardless of whether the extractor is an LLM or ACLED’s coding team.
+
+### K.5 The deduplication problem
+
+This is the operational headache of Pattern 1, and it can’t be skipped because it’s what determines whether your evaluation queries (Pattern 2) work correctly.
+
+**The setup:** Your text-extraction pipeline processes a Reuters article on the Mekelle clash and produces an event node. Your structured ingestion pipeline pulls ACLED’s coding of the same clash and produces another event node. Now your graph has two nodes representing the same real-world event, with overlapping but not identical attributes (different actor labeling, possibly different fatality counts, slightly different event-type categorization).
+
+**The wrong fix:** hard-merge the two nodes into one. This loses the independent provenance — you can no longer say “this is what ACLED’s coders concluded vs. what our text extractor concluded.” The whole point of Pattern 2 evaluation depends on keeping them distinct.
+
+**The right fix:** link them with `owl:sameAs` (a *suggestion* of identity, not a *commitment* to identity), and let downstream queries decide whether to treat the link as a hard equivalence or a probable-match for analysis purposes.
+
+The mechanism:
+
+```
+For each newly-ingested ACLED event:
+  Search the existing graph for candidate matching events using:
+    - Date within ±1 day
+    - Country match
+    - Event type compatible (via the ACLED-PLOVER-myorg mapping table)
+    - At least one actor in common (after Wikidata canonicalization)
+    - Place within 50km (via the GeoSPARQL geometry index)
+  
+  For each candidate match:
+    Compute a similarity score from the above signals
+    If score >= 0.75:
+      Add owl:sameAs link with myorg:matchConfidence
+      Add prov:Activity recording the match decision
+    If score >= 0.5 and < 0.75:
+      Add myorg:probableSameAs link (weaker than owl:sameAs)
+      Queue for human review
+    Otherwise:
+      Treat as a separate event
+```
+
+The same logic runs in reverse when text extraction produces a new event — the matching step looks for existing ACLED events that might be the same event.
+
+**Why `owl:sameAs` and not node merging:** because the two events have legitimately different provenance and may have legitimately different attribute values. ACLED’s coding records 12 fatalities; your text extraction from one article might record “dozens” because that’s what the article said. Both are correct extractions from their respective sources; merging them would force a choice that the data doesn’t support.
+
+**Cypher queries that aggregate across the link:** the standard pattern is to traverse `owl:sameAs` (which n10s materializes as a Neo4j relationship typed `:SAME_AS`) when computing aggregate facts:
+
+```cypher
+// Get the consensus fatality count for an event, traversing sameAs links
+MATCH (e1:Event {uri: 'acled:event_ETH59473'})
+OPTIONAL MATCH (e1)-[:SAME_AS*0..2]-(e2:Event)
+RETURN e1.uri AS canonical,
+       collect({source: e2.source, fatalities: e2.fatalities}) AS allReadings
+```
+
+The `*0..2` traversal handles both the direct `e1 sameAs e2` case and chains where multiple text extractions and ACLED both describe the same event.
+
+### K.6 Pattern 2: The evaluation harness
+
+Once Pattern 1 is in place, Pattern 2 becomes a join over the graph rather than a separate evaluation pipeline.
+
+**The mechanism:**
+
+```cypher
+// Find articles that both ACLED and text extraction processed
+MATCH (article:Document)
+MATCH (acledEvent:Event)-[:WAS_DERIVED_FROM*]->(article)
+WHERE acledEvent.namespace = 'acled'
+MATCH (textEvent:Event)-[:WAS_DERIVED_FROM*]->(article)
+WHERE textEvent.namespace = 'myorg'
+RETURN article, acledEvent, textEvent
+```
+
+For each (acledEvent, textEvent) pair from the same source article, compute agreement metrics:
+
+|Metric                           |What it measures                                                                                                                                |
+|---------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
+|**Event recall against ACLED**   |Fraction of ACLED-coded events from this article that the text extractor also identified                                                        |
+|**Event precision against ACLED**|Fraction of text-extracted events from this article that ACLED also coded (treated cautiously — text might find legitimate events ACLED skipped)|
+|**Actor overlap**                |Jaccard similarity of actor sets after Wikidata canonicalization                                                                                |
+|**Type compatibility**           |Are the event types compatible under your ACLED↔PLOVER↔myorg mapping table?                                                                     |
+|**Place agreement**              |Distance between the two event location geometries; <1km is strong agreement, <50km is weak agreement                                           |
+|**Fatality agreement**           |Within ±20% is reasonable for “dozens” vs. “12” cases; outside that range warrants inspection                                                   |
+
+These metrics fold into your existing eval harness from `inversion_diagnostics.py` as a new metric class. Headline numbers go to Application Insights; per-article details go to the audit dashboard.
+
+**The interpretation discipline:** disagreement isn’t automatic pipeline error. ACLED disagreed with the BBC on Tigray casualty counts more than once. The eval harness should report disagreements, not penalize them. Promote a baseline only when the *direction* of disagreement is informative — your pipeline systematically over-counts fatalities, your pipeline misses certain event types, your pipeline gets actor labeling consistently wrong. These are the patterns that justify pipeline changes.
+
+### K.7 Pattern 3: ACLED actor IRIs as a canonicalization authority
+
+This is the smallest of the three integrations. ACLED maintains roughly 50,000 actor records — state forces, rebel groups, militias, parties — many with stable identifiers and detailed activity histories.
+
+The integration extends your AI Search Job 4 (entity-aliases) index from Part I:
+
+```
+entity-aliases index (extended)
+├─ id                     : key (Wikidata QID, GeoNames URI, or ACLED actor ID)
+├─ canonical_label        : searchable, retrievable
+├─ aliases                : Collection(String), searchable
+├─ aliases_vector         : Collection(Single), HNSW
+├─ entity_type            : filterable (Person | Organization | Place | Actor)
+├─ namespace              : filterable (wd | gn | acled)
+├─ description            : searchable, retrievable
+├─ disambiguating_context : retrievable
+├─ acled_actor_type       : filterable (StateForces | RebelForces | etc.)
+├─ acled_country          : filterable
+├─ active_period_start    : filterable, sortable
+├─ active_period_end      : filterable, sortable
+└─ wikidata_qid           : retrievable (where alignment exists)
+```
+
+The new fields (`acled_actor_type`, `acled_country`, `active_period_start`, `active_period_end`, `wikidata_qid`) appear only on ACLED-namespaced records but are queryable as filters when you specifically want to canonicalize against ACLED actors.
+
+Population: pull the ACLED actor list (~50k records) once, refresh quarterly, push to AI Search via Stage 5 of the Part J import workflow. The ACLED actors fit alongside the Wikidata entity items and GeoNames place records in the same index, distinguished by `namespace`.
+
+When the text extractor produces an actor mention like “the SPLA” or “Houthi rebels,” the canonicalization step queries the index. If the best match is an ACLED actor with high confidence and the actor isn’t in Wikidata (or Wikidata’s coverage is thin), the triple gets written with the ACLED IRI plus an `owl:sameAs` to whatever Wikidata QID does exist. This is the same pattern as place canonicalization with GeoNames URIs.
+
+### K.8 The new Notebook 6 in the Part G architecture
+
+Adding structured ingestion means adding a notebook to the five-notebook structure from Part G.3:
+
+**Notebook 6: `06_structured_ingestion.ipynb`**
+
+What it does: pulls ACLED (and optionally GTD, POLECAT, UCDP-GED) via API, applies the row-to-triple mapper from K.4, runs the place-enrichment step from Part J’s post-extraction workflow, runs the deduplication step from K.5, writes TTL to ADLS, and loads to Neo4j via n10s.
+
+Cadence:
+
+- ACLED weekly (matches their update schedule)
+- GTD annually (their typical release cadence; supplemented by START’s interim updates if available)
+- POLECAT monthly
+- UCDP-GED annually
+
+Schedule: kicked off by a separate timer-triggered Azure Function from the nightly text extraction. ACLED’s weekly job runs Friday evenings; the others run on their respective cadences. All feed the same Neo4j graph.
+
+The structured ingestion path is **independent of the text extraction path** — they don’t block each other, don’t share LLM quotas, and fail independently. If text extraction is broken on a given night, structured ingestion still runs; if ACLED’s API is down, text extraction is unaffected.
+
+### K.9 What this changes about your modular ontology stack and import workflow
+
+Three small additions to the architecture in Part J:
+
+**A new `prov:Agent` per structured source.** `:acled_v2026_05`, `:gtd_v2025`, `:polecat_v2026_05`, `:ucdp_ged_v2025` become first-class agents in your PROV-O lineage. Each carries the version of the source dataset and the date it was ingested. When ACLED revises an event’s coding, the new revision flows through with a different agent IRI; the old triples remain queryable but are superseded.
+
+**Event-type alignment additions to the alignment file.** ACLED’s typology (6 event types, 25 sub-event types) maps to PLOVER’s typology (16 categories with modes/contexts) and to your `myorg:` event types. The alignment file from Part J grows by 60–80 mapping triples to bridge them. Auto-generation is partly possible (ACLED publishes its codebook with PLOVER-style hints) but expert review is needed for ambiguous cases (e.g., ACLED’s “Strategic developments / Arrests” doesn’t have a clean PLOVER analog).
+
+**Structured-source rows in the ontology import workflow’s Stage 1.** ACLED actor lists, GTD perpetrator lists, and similar reference data become inputs to Stage 1 alongside the GeoNames gazetteer subset. They’re not ontologies (no OWL classes), they’re *instance data* for the entity-aliases index — same role as the GeoNames gazetteer plays for places. The Stage 4c enrichment step expands to handle them.
+
+Otherwise the architecture is unchanged. Same modular roles, same AI Search index structure, same n10s loading. Structured datasets are *data flowing into the existing architecture*, not new architecture.
+
+### K.10 What this changes about your gold set and eval
+
+Two updates to keep the validation story coherent:
+
+**Gold set construction (Part H) gains an ACLED cross-check step.** When hand-annotating events from news chunks, your annotators check whether ACLED has coded the same event (joining on source URL). If yes, the annotator’s coding can be benchmarked against ACLED’s coding *before* it goes into the gold set. Disagreements get adjudicated in the questions log. This catches cases where the annotator and ACLED genuinely disagree about how to code an event — better to surface that at gold-set construction time than to discover it later via Pattern 2 evaluation.
+
+**The eval harness from `inversion_diagnostics.py` gains a new metric class — agreement against ACLED.** Computed only on the subset of events where both your pipeline and ACLED have processed the same source article. Headlines:
+
+- Event recall against ACLED (per chunk)
+- Actor overlap (Jaccard on canonicalized IRIs)
+- Place agreement (distance threshold)
+- Type compatibility (via mapping table)
+
+These are *complementary* to the gold-set metrics, not replacement. The gold set tests precision against a known-correct reference at small scale; ACLED tests broad consistency with a professional coding standard at large scale. Both signal pipeline health; neither alone is sufficient.
+
+### K.11 The pragmatic recommendation
+
+For your news/SEM/Neo4j/political-events pilot, the staged adoption:
+
+**Stage 1 (immediate, ~1–2 days of work):** Pattern 1, ingestion only. Build the row-to-triple mapper. Run an initial bulk ingest of ACLED’s full archive (~28 years, ~800k events) into Neo4j. This populates the graph with substantive content from day one and lets you exercise the downstream Cypher queries, Power BI dashboards, and any application-layer code against real data. You’re getting a working KG fast.
+
+**Stage 2 (once text extraction is producing output, ~2–3 days of work):** Pattern 2, evaluation harness. Build the comparison code as an extension to Notebook 4. Compute agreement metrics weekly. This is when ACLED starts paying back as a quality signal, complementing the hand-curated gold set.
+
+**Stage 3 (when actor canonicalization becomes a bottleneck, ~1–2 days of work):** Pattern 3, actor authority. Add ACLED actor records to the entity-aliases index. This matters mostly for active-conflict-zone coverage where Wikidata is gappy.
+
+**Don’t treat ACLED as ground truth in the strict sense.** Treat it as a *high-quality independent reference*. Hand-curated gold set → strict precision baseline. ACLED → broad coverage check. Both have a role; neither replaces the other.
+
+**Plan for the deduplication design from day one.** The `owl:sameAs` linking pattern is the right answer; designing it in is much cheaper than retrofitting once the graph has accumulated thousands of duplicate-but-not-merged events.
+
+### K.12 Sources for this section
+
+- ACLED, *ACLED Codebook* and *ACLED API Guide*. The data dictionary for ACLED’s CSV columns, event types, actor types, and interaction codes — the operational source for the K.4 mapping table.
+- START (University of Maryland), *Global Terrorism Database*. ~200,000 incidents; similar structure to ACLED but with terrorism-specific attributes (target type, weapon type, claim of responsibility).
+- Halterman, Bagozzi, Beger, Schrodt, Scarborough, *PLOVER and POLECAT*, 2023. The structured event dataset built on PLOVER (Part B’s referenced typology); same integration pattern as ACLED, different data cadence.
+- Sundberg & Melander, *UCDP-GED* (Uppsala Conflict Data Programme, Georeferenced Event Dataset). Annual release; conflict deaths focus; PRIO Grid co-located.
+- W3C, *PROV-O — Agent and wasAssociatedWith*. The mechanism this part uses to mark which triples come from which structured source.
+- Neo4j Labs, *neosemantics (n10s) — RDF Import*. The same `n10s.rdf.import.fetch` pattern used for text-extracted TTL works unchanged for structured-ingested TTL.
