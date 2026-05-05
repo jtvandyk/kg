@@ -2391,9 +2391,9 @@ This nearly always disappoints, for three structural reasons:
 
 The successful pattern in the literature (and in production systems) is the opposite: **a small federation of complementary ontologies, each authoritative for its own slice of the domain, with explicit alignment at the seams.** This is sometimes called the *modular ontology* pattern, and it’s what Wikidata does, what schema.org does, what NCBO BioPortal aggregates, and what the Linked Open Data cloud is built on.
 
-### J.2 The four ontology roles for your news/SEM domain
+### J.2 The six ontology roles for your news/SEM domain
 
-For your specific situation (news/media, SEM-aligned, Neo4j endgame), the natural decomposition is into four roles. Each role is filled by a different ontology, and each ontology contributes a different “shape” of triple to the graph:
+For your specific situation (news/media, SEM-aligned, Neo4j endgame), the natural decomposition is into six roles. Each role is filled by a different ontology, and each ontology contributes a different “shape” of triple to the graph. The original four roles (event semantics, domain content, document metadata, provenance) are extended with two geospatial roles that handle place structure and place typing — without these, place handling collapses into either a flat string or an under-specified subset of one of the other roles.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -2424,6 +2424,27 @@ For your specific situation (news/media, SEM-aligned, Neo4j endgame), the natura
 └─────────────────────────────────────────────────────────────────┘
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
+│  Role E: Spatial structure                                       │
+│  ─────────────────────────                                      │
+│  What:  How places are geometrically represented and related     │
+│         (Feature/Geometry, WKT serialization, sfWithin/sfCon-    │
+│         tains/sfIntersects topological relations)                │
+│  Who:   OGC GeoSPARQL 1.1                                        │
+│  Yields:  the spatial backbone — geometries, containment chains, │
+│         and queryable spatial relationships                      │
+└─────────────────────────────────────────────────────────────────┘
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Role F: Place typing                                            │
+│  ──────────────────                                             │
+│  What:  What kind of place each place is (city / admin division /│
+│         lake / mountain / etc.) using a stable feature taxonomy  │
+│  Who:   GeoNames feature codes (gn: namespace, SKOS-encoded)     │
+│  Yields:  type assertions on every place node, supporting        │
+│         hierarchical filtering and gazetteer interoperability    │
+└─────────────────────────────────────────────────────────────────┘
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
 │  Role D: Provenance and trust                                    │
 │  ──────────────────────────                                     │
 │  What:  Where each triple came from, who/what produced it, when, │
@@ -2433,19 +2454,21 @@ For your specific situation (news/media, SEM-aligned, Neo4j endgame), the natura
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-Two things to notice:
+Three things to notice:
 
-**These four roles don’t compete with each other.** SEM doesn’t try to express what schema.org expresses; PROV-O doesn’t try to model events. They’re orthogonal because they describe orthogonal things. You’re not picking *which one is right*; you’re using each for what it’s authoritative for.
+**These six roles don’t compete with each other.** SEM doesn’t try to express what schema.org expresses; PROV-O doesn’t try to model events; GeoSPARQL doesn’t try to enumerate event types or maintain a gazetteer of named places. They’re orthogonal because they describe orthogonal things. You’re not picking *which one is right*; you’re using each for what it’s authoritative for.
 
-**Each role’s predicates have a distinct “shape” in the graph.** SEM predicates connect events to their participants. Domain predicates connect entities to other entities. Schema.org predicates connect documents to publication facts. PROV-O predicates connect everything to its lineage. When you visualize the graph in Neo4j, you can colour-code edges by source ontology and the structure becomes legible — events cluster around their actors, documents cluster around their publishers, and the PROV-O subgraph hangs underneath everything.
+**Each role’s predicates have a distinct “shape” in the graph.** SEM predicates connect events to their participants. Domain predicates connect entities to other entities. Schema.org predicates connect documents to publication facts. GeoSPARQL predicates attach geometries to places and express topological relationships. GeoNames predicates classify places by feature type. PROV-O predicates connect everything to its lineage. When you visualize the graph in Neo4j, you can colour-code edges by source ontology and the structure becomes legible — events cluster around their actors, documents cluster around their publishers, places cluster around their containing administrative divisions, and the PROV-O subgraph hangs underneath everything.
 
-This decomposition is what’s already implicit in the SEM-based annotation guidelines from `annotation_guidelines_news_sem.md`. The guidelines treat SEM as the event backbone, Wikidata properties as the canonical content predicates, schema.org/IPTC as the metadata layer, and they’ve been building toward PROV-O as the lineage layer throughout this addendum. You’re already doing this — what’s worth doing now is making the modularity explicit so you can reason about it deliberately.
+**Roles E and F are typically lazy-populated.** Where Roles A–D fire on every chunk, the spatial roles often run as a *post-extraction enrichment step* rather than a slicing-time concern. The extractor identifies the place; the canonicalization step (AI Search Job 4) links it to a GeoNames URI and Wikidata QID; a deterministic enrichment step then attaches the GeoSPARQL geometry and the GeoNames feature-code typing from the gazetteer. The LLM is not asked to invent geometries — it’s asked to identify places, which the gazetteer then enriches. This is cheaper than treating geospatial as a first-class extraction concern and avoids LLM hallucination of coordinates.
+
+This decomposition is what’s already implicit in the SEM-based annotation guidelines from `annotation_guidelines_news_sem.md`. The guidelines treat SEM as the event backbone, Wikidata properties as the canonical content predicates, schema.org/IPTC as the metadata layer, GeoNames identifiers (where mentioned) as the place authority, and they’ve been building toward PROV-O as the lineage layer throughout this addendum. You’re already doing this — what’s worth doing now is making the modularity explicit so you can reason about it deliberately.
 
 ### J.3 The two patterns for combining ontologies
 
 Two recognized patterns for federating modular ontologies, and the choice affects how your pipeline operates.
 
-**Pattern 1: Ontology Design Patterns (ODP) approach.** Each ontology stays in its own namespace, and you compose them at extraction time. SEM contributes event triples; schema.org contributes article triples; your `myorg:` namespace contributes domain predicates; PROV-O contributes lineage. The triples coexist in the graph by virtue of sharing entity IRIs — Tim Cook (`wd:Q265852`) appears in event triples, in content triples, and in metadata triples. **The IRI is the join key.**
+**Pattern 1: Ontology Design Patterns (ODP) approach.** Each ontology stays in its own namespace, and you compose them at extraction time. SEM contributes event triples; schema.org contributes article triples; your `myorg:` namespace contributes domain predicates; GeoSPARQL contributes spatial-structure triples; GeoNames contributes place-typing triples; PROV-O contributes lineage. The triples coexist in the graph by virtue of sharing entity IRIs — Tim Cook (`wd:Q265852`) appears in event triples, in content triples, and in metadata triples; Mekelle (`wd:Q189831` ↔ `gn:444179`) appears in event triples (as a place an event occurred at), in spatial-structure triples (with its geometry and topological containment), and in place-typing triples (as a `gn:P.PPLA`). **The IRI is the join key.**
 
 This is the pattern Wikidata uses internally and what your pipeline is naturally headed toward. Strength: each ontology stays clean and authoritative. Weakness: you need to track which namespace contributes what, and you need explicit alignment when two ontologies model the same thing slightly differently.
 
@@ -2457,7 +2480,7 @@ So: **Pattern 1, with deliberate alignment work at the seams.**
 
 ### J.4 Where the seams are
 
-Three specific places where your four ontologies need to be aligned:
+Four specific places where your six ontologies need to be aligned:
 
 **Seam 1: SEM events ↔ flat domain predicates.** “Senate confirmed Doe” can be modeled as a SEM event with a confirmation event-type, the Senate as an actor with a confirmer role, Doe as an actor with a confirmee role — *or* as a single flat predicate `(USsenate, myorg:confirmed, JaneDoe)`. Which do you do?
 
@@ -2467,9 +2490,18 @@ The guidance from your annotation guidelines (Section 4.8) is correct: model eve
 
 **Seam 3: Document IRIs ↔ extracted-fact IRIs.** Schema.org’s `schema:NewsArticle` triples describe the article; your domain triples describe what the article is *about*; PROV-O triples link them. The seam is `prov:wasDerivedFrom` — every extracted-fact entity has a `prov:wasDerivedFrom` chain back to the document IRI that schema.org/rNews uses. PROV-O *is* the alignment mechanism here; no additional work is needed.
 
-### J.5 A worked example: one chunk, four ontologies
+**Seam 4: Place IRIs ↔ Wikidata QIDs ↔ GeoNames URIs ↔ GeoSPARQL geometries.** This is the geospatial-specific seam, and it has more moving parts than the others because three different identifier systems can refer to the same place. The convention:
 
-> Source chunk (synthetic): “Acme Corp acquired Initech in 2019 for $2.4 billion. The deal was led by Acme’s CFO Sarah Chen.”
+- A place node carries `owl:sameAs` links to *both* its Wikidata QID *and* its GeoNames URI when both exist. Most prominent places have both; the `owl:sameAs` chain lets either lookup path resolve to the same node.
+- The place node carries a single `geo:hasGeometry` triple pointing to a Geometry node with WKT serialization. The geometry comes from whichever gazetteer the canonicalization step matched against (GeoNames or Wikidata’s coordinate-location property).
+- The place node carries `gn:featureCode` for its GeoNames feature classification, and one or more `rdf:type` assertions for its broader categorization (`sem:Place`, `geo:Feature`, and the specific GeoNames feature class).
+- Topological containment (`geo:sfWithin`) chains follow the GeoNames administrative hierarchy by default. Mekelle within Tigray within Ethiopia is three triples, all `geo:sfWithin`, all derived deterministically from the GeoNames hierarchy at canonicalization time.
+
+The LLM is not asked to produce any of this. The extractor identifies “Mekelle” as a place mention; the canonicalization step (Job 4) resolves it to the place node; the post-extraction enrichment step attaches geometry, feature code, containment chain, and `sameAs` links from the gazetteer. This is what makes Roles E and F cheap to add — the LLM does only what it’s good at (entity recognition) and the gazetteer does the rest deterministically.
+
+### J.5 A worked example: one chunk, six ontologies
+
+> Source chunk (synthetic): “Acme Corp acquired Initech in 2019 for $2.4 billion. The deal was led by Acme’s CFO Sarah Chen and finalized at a meeting in Boston, Massachusetts.”
 
 ```turtle
 @prefix sem:    <http://semanticweb.cs.vu.nl/2009/11/sem/> .
@@ -2478,12 +2510,16 @@ The guidance from your annotation guidelines (Section 4.8) is correct: model eve
 @prefix wd:     <http://www.wikidata.org/entity/> .
 @prefix wdt:    <http://www.wikidata.org/prop/direct/> .
 @prefix iptc:   <http://cv.iptc.org/newscodes/mediatopic/> .
+@prefix geo:    <http://www.opengis.net/ont/geosparql#> .
+@prefix gn:     <http://www.geonames.org/ontology#> .
+@prefix owl:    <http://www.w3.org/2002/07/owl#> .
 @prefix :       <https://myorg.example/> .
 
 # ─── Role A: SEM event structure ─────────────────────────────
 :event_acmeAcquireInitech a sem:Event ;
     sem:eventType :Acquisition ;
     sem:hasActor :AcmeCorp, :Initech ;
+    sem:hasPlace :place_Boston ;
     sem:hasTime "2019"^^xsd:gYear ;
     sem:accordingTo :article_001 .
 
@@ -2511,41 +2547,87 @@ wd:Q265852_SarahChen wdt:P39 :role_CFO_Initech .
     schema:about :AcmeCorp, :Initech ;
     schema:articleSection iptc:20000170 .   # corporate-strategy
 
+# ─── Role E: Spatial structure (GeoSPARQL) ──────────────────
+:place_Boston a sem:Place, geo:Feature ;
+    rdfs:label "Boston"@en ;
+    owl:sameAs wd:Q100 ;                                      # Wikidata
+    owl:sameAs <https://sws.geonames.org/4930956/> ;          # GeoNames
+    geo:hasGeometry [
+        a geo:Geometry ;
+        geo:asWKT "POINT(-71.0589 42.3601)"^^geo:wktLiteral
+    ] ;
+    geo:sfWithin :place_Massachusetts .
+
+:place_Massachusetts a sem:Place, geo:Feature ;
+    rdfs:label "Massachusetts"@en ;
+    owl:sameAs wd:Q771 ;
+    owl:sameAs <https://sws.geonames.org/6254926/> ;
+    geo:sfWithin :place_USA .
+
+:place_USA a sem:Place, geo:Feature ;
+    rdfs:label "United States"@en ;
+    owl:sameAs wd:Q30 ;
+    owl:sameAs <https://sws.geonames.org/6252001/> .
+
+# ─── Role F: Place typing (GeoNames feature codes) ──────────
+:place_Boston a gn:P.PPLA ;          # seat of first-order admin division
+    gn:countryCode "US" ;
+    gn:parentFeature <https://sws.geonames.org/6254926/> .   # Massachusetts
+
+:place_Massachusetts a gn:A.ADM1 ;   # first-order admin division (state)
+    gn:countryCode "US" ;
+    gn:parentFeature <https://sws.geonames.org/6252001/> .
+
+:place_USA a gn:A.PCLI ;             # independent political entity
+    gn:countryCode "US" .
+
 # ─── Role D: PROV-O lineage ─────────────────────────────────
 :event_acmeAcquireInitech prov:wasGeneratedBy :extraction_act_42 .
 :extraction_act_42 a prov:Activity ;
     prov:used :chunk_017 ;
     prov:wasAssociatedWith :odke_extractor_v3 .
 :chunk_017 prov:wasDerivedFrom :article_001 .   # ties Roles C and D
+
+# Spatial enrichment came from a separate, deterministic activity
+:place_Boston prov:wasGeneratedBy :enrichment_act_43 .
+:enrichment_act_43 a prov:Activity ;
+    prov:used <https://sws.geonames.org/4930956/> ;
+    prov:wasAssociatedWith :geonames_enrichment_v1 .
 ```
 
-Five things to notice:
+Six things to notice:
 
-**The four ontologies don’t conflict.** Each contributes triples about a different dimension of the same fact. Loaded into Neo4j via n10s, this becomes a graph where you can pivot between event-shaped queries, domain-content queries, document-metadata queries, and lineage queries with the same Cypher engine.
+**The six ontologies don’t conflict.** Each contributes triples about a different dimension of the same fact. Loaded into Neo4j via n10s, this becomes a graph where you can pivot between event-shaped queries, domain-content queries, document-metadata queries, spatial-containment queries, place-type queries, and lineage queries with the same Cypher engine.
 
-**Wikidata IRIs are the join keys.** `wd:Q265852` (Sarah Chen) appears in the SEM role triple, and that same IRI is what Job 4’s canonicalization step produces. Every other ontology references her with the same IRI; the graph naturally connects without additional join logic.
+**Wikidata IRIs are the join keys for entities; gazetteer URIs are the join keys for places.** `wd:Q265852` (Sarah Chen) appears in the SEM role triple. `wd:Q100` (Boston) and `<https://sws.geonames.org/4930956/>` are linked via `owl:sameAs`, so either lookup path resolves to the same place node. Every other ontology references the same IRI; the graph naturally connects without additional join logic.
 
-**The seams show up explicitly.** Seam 1 (SEM event structure) is the `sem:Event` block. Seam 2 (canonical entities) is the use of `wd:Q4830453` for Acme rather than minting `myorg:AcmeCorp`. Seam 3 is the `prov:wasDerivedFrom :article_001` line that bridges schema.org and PROV-O.
+**The seams show up explicitly.** Seam 1 (SEM event structure) is the `sem:Event` block. Seam 2 (canonical entities) is the use of `wd:Q4830453` for Acme rather than minting `myorg:AcmeCorp`. Seam 3 is the `prov:wasDerivedFrom :article_001` line that bridges schema.org and PROV-O. Seam 4 (geospatial) is the cluster of `owl:sameAs`, `geo:hasGeometry`, `geo:sfWithin`, and `gn:featureCode`/`gn:parentFeature` triples on the place nodes.
 
-**Some predicates intentionally appear in multiple roles.** The acquisition appears as both an event (with full event structure for downstream querying) and as a flat predicate `(AcmeCorp, :acquired, Initech)` for fast existence queries. Both are correct; they serve different query patterns. The flat predicate is `subPropertyOf` the event-bearing relation, so OWL inference can derive one from the other.
+**The spatial enrichment has its own PROV-O activity.** `:enrichment_act_43` records that the geometry and feature code came from the GeoNames gazetteer (a separate, deterministic step), not from the LLM extractor. This separation matters for audit: if the geometry is wrong, you trace the failure to the gazetteer and not to the language model.
 
-**Loaded into Neo4j, this becomes labelled property-graph nodes and edges.** The `sem:Event` becomes a node with label `:Event`; `sem:hasActor` becomes edges typed `HAS_ACTOR`; the PROV-O triples become a parallel subgraph that Cypher queries can traverse alongside the content graph.
+**Some predicates intentionally appear in multiple roles.** The acquisition appears as both an event (with full event structure for downstream querying) and as a flat predicate `(AcmeCorp, :acquired, Initech)` for fast existence queries. Both are correct; they serve different query patterns. The flat predicate is `subPropertyOf` the event-bearing relation, so OWL inference can derive one from the other. The same dual-encoding pattern doesn’t apply to places — there, the structured form (with geometry and containment) is the only form, because flat string-valued places are not queryable.
+
+**Loaded into Neo4j, this becomes labelled property-graph nodes and edges.** The `sem:Event` becomes a node with label `:Event`; `sem:hasActor` becomes edges typed `HAS_ACTOR`; place nodes get labels `:Place`, `:Feature`, and `:P_PPLA`; the `geo:sfWithin` chain becomes traversable edges typed `SF_WITHIN` that support Cypher path queries like `MATCH (e:Event)-[:HAS_PLACE]->(:Place)-[:SF_WITHIN*]->(country:Place {label: "Ethiopia"})`. The PROV-O triples become a parallel subgraph that Cypher queries can traverse alongside the content graph.
 
 ### J.6 What modularity changes about your AI Search indices
 
 The modular-ontology approach changes some things about the AI Search indices from Part I, in ways worth being deliberate about:
 
-**Job 1’s ontology-predicates index should index all four ontologies’ predicates in one index, with `namespace` as a filter field.** The schema in Part I.2 already has this — the `namespace` field discriminates SEM vs. Wikidata vs. schema.org vs. myorg. The benefit: a single slicing query can retrieve from all four ontologies simultaneously, ranked together by relevance to the chunk. The pipeline doesn’t need to know which ontology a predicate “belongs to” until it’s writing the triple to Neo4j.
+**Job 1’s ontology-predicates index should index all six ontologies’ predicates in one index, with `namespace` as a filter field.** The schema in Part I.2 already has this — the `namespace` field discriminates SEM vs. Wikidata vs. schema.org vs. IPTC vs. GeoSPARQL vs. GeoNames vs. myorg. The benefit: a single slicing query can retrieve from all six ontologies simultaneously, ranked together by relevance to the chunk. The pipeline doesn’t need to know which ontology a predicate “belongs to” until it’s writing the triple to Neo4j.
 
-**Job 2’s ontology-classes index works the same way.** SEM classes, schema.org classes, Wikidata classes, and your `myorg:` classes all live together with `namespace` as the discriminator. Type detection retrieves from the union; a chunk’s detected types might span multiple ontologies (a person being annotated as both `wd:Q5` and `sem:Actor`).
+The geospatial predicate set is small (~10 predicates: `geo:hasGeometry`, `geo:asWKT`, `geo:sfWithin`, `geo:sfContains`, `geo:sfIntersects`, plus `gn:countryCode`, `gn:parentFeature`, `gn:featureCode`, `gn:name`). They fit in your slice budget without crowding out the other ontologies and they fire predictably when chunks contain place mentions.
 
-**The slicing query benefits from cross-ontology retrieval.** A chunk about “Acme acquired Initech” should retrieve `myorg:acquired`, `sem:eventType` and `sem:hasActor`, `schema:about`, and `wdt:P127` (`owned by`) all in the same slice. Multi-view retrieval naturally surfaces all of these because each ontology’s predicates have different surface phrasings — and the LLM extractor produces triples in all four namespaces from a single pass.
+**Job 2’s ontology-classes index works the same way.** SEM classes, schema.org classes, Wikidata classes, your `myorg:` classes, and the GeoSPARQL/GeoNames place-feature taxonomy all live together with `namespace` as the discriminator. Type detection retrieves from the union; a chunk’s detected types might span multiple ontologies (a place being annotated as `sem:Place`, `geo:Feature`, and `gn:P.PPLA` simultaneously).
 
-**The grounder doesn’t need to know about ontologies.** ODKE+’s grounder sees a triple and asks “is this supported by the chunk?” — that question is ontology-agnostic. This is one of the reasons ODKE+ slots in cleanly downstream of TrustGraph slicing.
+**Job 4’s entity-aliases index gets a place-aware extension.** The schema from Part I.5 stays the same, but the index is populated from *both* Wikidata place items *and* the GeoNames gazetteer subset. The `disambiguating_context` field becomes especially valuable here — “Boston” might match `wd:Q100` (Massachusetts), `wd:Q2280` (Lincolnshire, England), or many smaller US towns; the disambiguating context (`gn:countryCode`, parent feature, population from gazetteer) breaks the tie at canonicalization time.
+
+**The slicing query benefits from cross-ontology retrieval.** A chunk about “Acme acquired Initech in Boston” should retrieve `myorg:acquired`, `sem:eventType`, `sem:hasActor`, `sem:hasPlace`, `schema:about`, and `geo:sfWithin` all in the same slice. Multi-view retrieval naturally surfaces all of these because each ontology’s predicates have different surface phrasings — and the LLM extractor produces triples in all six namespaces from a single pass.
+
+**The grounder doesn’t need to know about ontologies.** ODKE+‘s grounder sees a triple and asks “is this supported by the chunk?” — that question is ontology-agnostic. This is one of the reasons ODKE+ slots in cleanly downstream of TrustGraph slicing. The grounder *also* doesn’t need to verify the geospatial enrichment triples (geometry, containment, feature codes), because those weren’t produced by the LLM — they came from the gazetteer deterministically and don’t need source-text grounding.
 
 ### J.7 The concrete import workflow
 
-This is the operational deliverable: a deterministic six-stage workflow that takes the four ontology sources from external locations, normalizes them, indexes them in AI Search, loads them into Neo4j as a metadata layer, and produces the alignment files that hold everything together.
+This is the operational deliverable: a deterministic six-stage workflow that takes the six ontology sources from external locations (plus a GeoNames gazetteer subset for entity resolution), normalizes them, indexes them in AI Search, loads them into Neo4j as a metadata layer, and produces the alignment files that hold everything together.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -2561,9 +2643,21 @@ This is the operational deliverable: a deterministic six-stage workflow that tak
 │                (~3,000 properties, see Feng et al. recipe)      │
 │  - PROV-O:     fetch prov-o.ttl from W3C                        │
 │                (~30 KB, stable, version-pin)                    │
+│  - GeoSPARQL:  fetch geosparql-1.1 ontology from OGC            │
+│                (~50 KB, stable, version-pin to v1.1)            │
+│  - GeoNames feature codes: fetch GeoNames feature-code SKOS     │
+│                vocabulary (~700 codes in the H/A/L/P/R/S/T/U/V  │
+│                hierarchy, ~200 KB)                              │
+│  - GeoNames gazetteer subset: fetch the GeoNames cities5000     │
+│                + admin1 + admin2 + countries dumps from         │
+│                download.geonames.org (~150 MB compressed)       │
+│                — this is the *instance* data for entity         │
+│                resolution, not the ontology itself              │
 │  - myorg:      load from your source-controlled Turtle file     │
 │                                                                 │
-│  All five land in ADLS at: ontology/sources/{name}_{version}.ttl│
+│  All sources land in ADLS at:                                   │
+│    ontology/sources/{name}_{version}.ttl                        │
+│    gazetteer/sources/geonames_{version}.tsv                     │
 └─────────────────────────────────────────────────────────────────┘
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
@@ -2576,26 +2670,42 @@ This is the operational deliverable: a deterministic six-stage workflow that tak
 │  - For Wikidata: keep only properties whose data type is        │
 │    item/quantity/string/monolingual-text/point-in-time          │
 │    (Feng et al. pre-filter, ~3,000 properties)                  │
-│  - For SEM, PROV-O, myorg: no subsetting, use as-is             │
-│  - Validate each: parse with rdflib, check OWL consistency      │
+│  - For SEM, PROV-O, GeoSPARQL, GeoNames feature codes, myorg:   │
+│    no subsetting, use as-is (all are small and stable)          │
+│  - For the GeoNames gazetteer dump:                             │
+│      • parse cities5000.txt + admin1CodesASCII.txt +            │
+│        admin2Codes.txt + countryInfo.txt                        │
+│      • produce a single normalized JSONL file with one record   │
+│        per place: {geonames_id, name, alt_names[], lat, lon,    │
+│        feature_class, feature_code, country_code,               │
+│        admin1_code, admin2_code, parent_geonames_id,            │
+│        wikidata_qid (where derivable from cross-reference)}     │
+│      • this becomes the source for both the entity-aliases      │
+│        index (Job 4) and the post-extraction enrichment step    │
+│  - Validate each ontology: parse with rdflib, check OWL         │
+│    consistency. Validate gazetteer: row counts, lat/lon         │
+│    bounds, no duplicate geonames_ids                            │
 │                                                                 │
-│  Output: ontology/normalized/{name}_{version}.ttl               │
+│  Output:                                                        │
+│    ontology/normalized/{name}_{version}.ttl                     │
+│    gazetteer/normalized/places_{version}.jsonl                  │
 │  These are the canonical sources downstream stages consume.     │
 └─────────────────────────────────────────────────────────────────┘
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │  Stage 3: Build the alignment file                               │
 │  ──────────────────────────────                                 │
-│  This is the file that ties the four ontologies together.       │
-│  It's small (~200-500 triples) and version-controlled.          │
+│  This is the file that ties the six ontologies together.        │
+│  It's small (~300-700 triples) and version-controlled.          │
 │                                                                 │
-│  Three kinds of alignment triples:                              │
+│  Four kinds of alignment triples:                               │
 │                                                                 │
 │  (a) Class equivalences (where two ontologies model the same    │
 │      thing):                                                    │
 │      sem:Actor   owl:equivalentClass schema:Person ,            │
 │                                       schema:Organization .     │
-│      sem:Place   owl:equivalentClass schema:Place .             │
+│      sem:Place   owl:equivalentClass schema:Place ,             │
+│                                       geo:Feature .             │
 │                                                                 │
 │  (b) Sub-property links (where a domain predicate is a more     │
 │      specific case of a SEM or schema.org predicate):           │
@@ -2606,16 +2716,28 @@ This is the operational deliverable: a deterministic six-stage workflow that tak
 │      myorg:acquired   owl:inverseOf myorg:acquiredBy .          │
 │      schema:author    owl:inverseOf schema:contributorTo .      │
 │                                                                 │
+│  (d) Geospatial cross-references (mapping GeoNames feature      │
+│      codes to broader class taxonomies):                        │
+│      gn:P.PPL    rdfs:subClassOf wd:Q486972 .  # human settlement│
+│      gn:A.PCLI   rdfs:subClassOf wd:Q3624078 . # sovereign state │
+│      gn:A.ADM1   rdfs:subClassOf wd:Q10864048 .# first-order    │
+│                                                  admin division │
+│      gn:H.LK     rdfs:subClassOf wd:Q23397 .   # lake           │
+│      (etc. — typically ~40 of these mappings cover 90% of       │
+│      news-relevant places)                                      │
+│                                                                 │
 │  Output: ontology/alignment/alignment_v{N}.ttl                  │
 │  Hand-curated initially; grows as you discover new seams.       │
+│  Geospatial cross-references can be partially auto-generated    │
+│  by querying Wikidata for "GeoNames feature code" properties.   │
 └─────────────────────────────────────────────────────────────────┘
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│  Stage 4: Generate per-predicate enrichment                      │
+│  Stage 4: Generate per-predicate enrichment + place records      │
 │  ──────────────────────────────────────                         │
-│  For each predicate across all five ontologies, generate the    │
-│  enriched record that AI Search indexes. ODKE+'s "Predicate     │
-│  360" pattern from Part A.4.                                    │
+│  4a. For each predicate across all six ontologies, generate     │
+│      the enriched record that AI Search indexes (Job 1).        │
+│      ODKE+'s "Predicate 360" pattern from Part A.4.             │
 │                                                                 │
 │  For each predicate p:                                          │
 │    record = {                                                   │
@@ -2631,12 +2753,34 @@ This is the operational deliverable: a deterministic six-stage workflow that tak
 │      qualifiers: lookup_in_alignment(p),                        │
 │      slice_serialization: format_3_compact(p)                   │
 │    }                                                            │
-│    # usage_phrases generation: small-LLM call to produce 5-10   │
-│    # natural-language phrasings per predicate                   │
 │    record.usage_phrases = small_llm.generate_phrasings(p)       │
 │                                                                 │
-│  Output: ontology/enriched/predicates_v{N}.jsonl                │
-│  Same shape for ontology/enriched/classes_v{N}.jsonl            │
+│  4b. For each class across all six ontologies (including        │
+│      GeoSPARQL classes and GeoNames feature-code classes),      │
+│      generate the enriched class record (Job 2).                │
+│                                                                 │
+│  4c. NEW: For each place record in the gazetteer subset,        │
+│      generate the entity-aliases record (Job 4):                │
+│    place_record = {                                             │
+│      id: "https://sws.geonames.org/{geonames_id}/",             │
+│      canonical_label: place.name,                               │
+│      aliases: [place.name, *place.alt_names],                   │
+│      entity_type: "Place",                                      │
+│      description: f"{feature_code} in {country_code}",          │
+│      namespace: "gn",                                           │
+│      disambiguating_context: f"in {parent_admin1_name}, "       │
+│                              f"{country_name}",                 │
+│      sameAs_wikidata: place.wikidata_qid (if present),          │
+│      lat: place.lat, lon: place.lon,                            │
+│      feature_code: place.feature_code                           │
+│    }                                                            │
+│      → these populate the place portion of the entity-aliases   │
+│        index alongside Wikidata person/organization items       │
+│                                                                 │
+│  Output:                                                        │
+│    ontology/enriched/predicates_v{N}.jsonl                      │
+│    ontology/enriched/classes_v{N}.jsonl                         │
+│    gazetteer/enriched/place_aliases_v{N}.jsonl                  │
 └─────────────────────────────────────────────────────────────────┘
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
@@ -2646,14 +2790,20 @@ This is the operational deliverable: a deterministic six-stage workflow that tak
 │    ontology-predicates index (Job 1, Part I.2)                  │
 │  - Push enriched/classes_v{N}.jsonl to                          │
 │    ontology-classes index (Job 2, Part I.3)                     │
+│  - Push gazetteer/enriched/place_aliases_v{N}.jsonl to          │
+│    entity-aliases index (Job 4, Part I.5) — these populate      │
+│    the Place entries alongside Wikidata person/org items        │
 │  - Use the integrated vectorizer pointing at your Foundry       │
-│    text-embedding-3-large deployment; both vector fields        │
-│    populate server-side                                         │
+│    text-embedding-3-large deployment; vector fields populate    │
+│    server-side                                                  │
 │  - Use upsert keyed by IRI; old documents are atomically        │
 │    replaced                                                     │
 │  - Smoke-test: run 3-4 sample chunks through multi-view         │
 │    retrieval; verify slices contain predicates from multiple    │
-│    namespaces                                                   │
+│    namespaces including geo: and gn: where places are mentioned │
+│  - Smoke-test entity resolution: query for "Boston" with        │
+│    entity_type='Place'; expect top hit to be wd:Q100 or         │
+│    geonames:4930956 with high confidence                        │
 └─────────────────────────────────────────────────────────────────┘
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
@@ -2663,7 +2813,8 @@ This is the operational deliverable: a deterministic six-stage workflow that tak
 │      CALL n10s.graphconfig.init({                               │
 │        handleVocabUris: 'SHORTEN',                              │
 │        handleMultival: 'ARRAY',                                 │
-│        handleRDFTypes: 'LABELS'                                 │
+│        handleRDFTypes: 'LABELS',                                │
+│        keepLangTag: true                                        │
 │      })                                                         │
 │  - Configure namespace prefixes:                                │
 │      CALL n10s.nsprefixes.add('sem',    'http://...sem/')       │
@@ -2672,24 +2823,67 @@ This is the operational deliverable: a deterministic six-stage workflow that tak
 │      CALL n10s.nsprefixes.add('wd',     'http://www.wikidata.org/entity/') │
 │      CALL n10s.nsprefixes.add('wdt',    'http://www.wikidata.org/prop/direct/') │
 │      CALL n10s.nsprefixes.add('iptc',   'http://cv.iptc.org/newscodes/mediatopic/') │
+│      CALL n10s.nsprefixes.add('geo',    'http://www.opengis.net/ont/geosparql#') │
+│      CALL n10s.nsprefixes.add('gn',     'http://www.geonames.org/ontology#') │
 │  - Load each normalized ontology as a metadata layer:           │
 │      CALL n10s.onto.import.fetch(                               │
 │        '<adls_sas>/ontology/normalized/sem_v1.ttl', 'Turtle')   │
-│      (repeat for schema.org subset, IPTC, PROV-O, myorg)        │
+│      (repeat for schema.org subset, IPTC, PROV-O, GeoSPARQL,    │
+│       GeoNames feature codes, myorg)                            │
 │  - Load the alignment file the same way:                        │
 │      CALL n10s.onto.import.fetch(                               │
 │        '<adls_sas>/ontology/alignment/alignment_v1.ttl',        │
 │        'Turtle')                                                │
-│  - Verify with a smoke test:                                    │
+│  - NEW: Create a Neo4j spatial point index on Place nodes for   │
+│    fast geographic queries downstream:                          │
+│      CREATE POINT INDEX place_location_idx                      │
+│        FOR (p:Place) ON (p.location)                            │
+│    (This requires Neo4j 5+; the index speeds up `point.distance`│
+│    and bounding-box queries by ~100×.)                          │
+│  - Verify with smoke tests:                                     │
 │      MATCH (c:Class) RETURN c.uri, c.namespace LIMIT 20         │
+│      MATCH (c:Class) WHERE c.namespace = 'gn'                   │
+│        RETURN count(c)  // should be ~700                       │
 │                                                                 │
 │  At this point Neo4j knows the ontology metadata. When triples  │
 │  start arriving from extraction (via n10s.rdf.import.fetch),    │
 │  they connect to the metadata layer through type assertions.    │
+│  When place enrichment triples arrive (geometry, sfWithin       │
+│  chains, gn:featureCode), the spatial index makes them          │
+│  efficiently queryable from Cypher.                             │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-The whole sequence runs as a single notebook (or a Foundry Prompt Flow batch job) in roughly 20–40 minutes for the volumes involved. Re-running it on an ontology refresh (weekly, or on-demand when `myorg:` predicates are added) is mechanical — bump the version number, re-run all six stages, atomically swap the AI Search indices, and the new ontology is live for the next extraction run.
+The whole sequence runs as a single notebook (or a Foundry Prompt Flow batch job) in roughly 30–60 minutes for the volumes involved. Re-running it on an ontology refresh (weekly, or on-demand when `myorg:` predicates are added) is mechanical — bump the version number, re-run all six stages, atomically swap the AI Search indices, and the new ontology is live for the next extraction run.
+
+**The post-extraction spatial enrichment step.** This is the runtime counterpart to the import workflow above and the place where Roles E and F actually get populated for each extracted event. It is not part of the import workflow itself but it depends on the import workflow having run successfully. The shape:
+
+```
+For each chunk that's been through extraction + grounding:
+  For each :Place anchor in the accepted triples:
+    1. Look up the place in entity-aliases (Job 4) by surface form
+       + detected type. Returns gazetteer record or empty.
+    2. If gazetteer match found:
+        a. Add owl:sameAs link to wd:Q* (if Wikidata QID present)
+        b. Add owl:sameAs link to <https://sws.geonames.org/{id}/>
+        c. Add geo:hasGeometry pointing at a Geometry node with
+           geo:asWKT "POINT(lon lat)"
+        d. Add gn:featureCode for GeoNames feature classification
+        e. Add gn:countryCode and gn:parentFeature
+        f. Walk the parent chain and emit geo:sfWithin triples up to
+           the country level (admin2 → admin1 → country)
+        g. For Neo4j: also set the place node's `location` property
+           to a point({longitude: lon, latitude: lat}) so the spatial
+           index from Stage 6 can use it
+    3. If no gazetteer match:
+        a. Mint myorg:place_X with myorg:resolutionStatus 'unresolved'
+        b. Queue for human review
+    4. Record the enrichment as a separate prov:Activity:
+        :place_X prov:wasGeneratedBy :enrichment_act_43
+        :enrichment_act_43 prov:wasAssociatedWith :geonames_enrichment_v1
+```
+
+This step is **deterministic** (no LLM calls), **fast** (one AI Search lookup per place + a few hundred milliseconds of triple generation), and **independent of grounding** (no Grounder verification needed because the LLM didn’t produce these triples). It runs once per chunk after extraction completes, before the final n10s load to Neo4j. Place enrichment triples land in the same TTL output as the rest of the chunk’s triples, so the n10s load is unchanged.
 
 ### J.8 What modularity changes about ontology *building*
 
@@ -2699,6 +2893,9 @@ The competency-question-driven discovery from Part B is still the right approach
 - **For SEM:** don’t extend it. SEM is small and stable; the predicates you need (`sem:hasActor`, `sem:hasPlace`, etc.) are already there. Treat SEM as a fixed dependency.
 - **For schema.org/IPTC:** extend cautiously. Schema.org has hundreds of properties; you only need a handful for news (`schema:headline`, `schema:datePublished`, `schema:author`, `schema:about`, `schema:articleSection`). Pick that handful, document them in your guidelines, and add new ones only when there’s clear corpus evidence.
 - **For PROV-O:** never extend. PROV-O is W3C-standard and the whole point is that it’s interoperable. If you find yourself wanting to add a `myorg:wasReallyDerivedFrom` predicate, you’re modeling something PROV-O already has a way to express — find the standard pattern instead.
+- **For GeoSPARQL:** never extend. Like PROV-O, GeoSPARQL is OGC-standard and the value is interoperability. The ~30 classes/properties cover everything you need for representing place geometry and topology in a news context. Adding `myorg:` spatial predicates would be reinventing what `geo:` already provides.
+- **For GeoNames feature codes:** don’t extend the codes themselves (the H/A/L/P/R/S/T/U/V hierarchy is fixed by GeoNames and changing it would break interoperability with the gazetteer), but *do* extend the alignment file to add `rdfs:subClassOf` mappings between GeoNames feature codes and Wikidata classes when you encounter feature codes that aren’t yet mapped. These mappings are the seam (Stage 3 alignment kind d) that lets your Wikidata-typed entities and your GeoNames-typed places interoperate cleanly.
+- **For the GeoNames gazetteer subset:** *do* refresh and extend. Start with cities5000 + admin1 + admin2 + countries (~100k places); add cities1000 if your news covers smaller places frequently. The trade-off is index size in AI Search — every additional gazetteer place is a new entity-aliases record. For a news pilot, the cities5000 baseline plus admin divisions covers ~95% of place mentions in international news.
 
 The discipline here is what keeps the modular ontology approach manageable. Each ontology has a clear scope, a clear authority for what gets added to it, and a clear interface to the others.
 
@@ -2708,22 +2905,24 @@ Two situations where a single ontology is the right call:
 
 **1. Highly regulated, standardized domains.** If you’re doing pharmaceutical adverse-event reporting, ICH MedDRA is the single ontology you use. Period. No `myorg:` extensions, no complementary ontologies. Regulatory compliance requires that everyone use the same vocabulary, and the cost of departing is rejection of your filings. News doesn’t have this constraint; pharma does.
 
-**2. Small, tightly-scoped projects with no extension needs.** If you’re building a knowledge graph of, say, your company’s product catalog, with a fixed schema that won’t change, a single hand-rolled ontology is simpler than federating four. The crossover point is roughly when you start needing to express things in different “shapes” (events vs. attributes vs. lineage) — at that point, modularity wins.
+**2. Small, tightly-scoped projects with no extension needs.** If you’re building a knowledge graph of, say, your company’s product catalog, with a fixed schema that won’t change, a single hand-rolled ontology is simpler than federating six. The crossover point is roughly when you start needing to express things in different “shapes” (events vs. attributes vs. lineage vs. spatial geometry) — at that point, modularity wins.
 
 Your news/SEM project is firmly in modular-ontology territory: multiple shapes, evolving scope, and a desire to interoperate with public KGs (Wikidata in particular). Single-ontology would be the wrong choice.
 
 ### J.10 Bottom line
 
-For your news/SEM/Neo4j pipeline, the answer is **four complementary ontologies, each authoritative for its own role, joined at the seams via Wikidata IRIs and PROV-O lineage:**
+For your news/SEM/Neo4j pipeline, the answer is **six complementary ontologies, each authoritative for its own role, joined at the seams via Wikidata IRIs, GeoNames URIs, and PROV-O lineage:**
 
 - **SEM** for event structure, attribution, and viewpoints.
 - **Wikidata + your `myorg:` namespace** for domain content predicates, with Wikidata winning whenever there’s a canonical match.
 - **schema.org + IPTC** for document metadata and topical classification.
+- **GeoSPARQL** for spatial structure — geometry attachment, topological relationships, the queryable spatial backbone.
+- **GeoNames** (feature codes + gazetteer) for place typing and canonical place IRIs.
 - **PROV-O** for lineage.
 
-The six-stage import workflow operationalizes this: acquire sources → normalize and subset → build the alignment file → enrich per-predicate → push to AI Search → load to Neo4j. Re-running it on ontology refresh is mechanical and atomic.
+The six-stage import workflow operationalizes this: acquire sources → normalize and subset → build the alignment file → enrich per-predicate (and per-place) → push to AI Search → load to Neo4j. A separate post-extraction spatial enrichment step lazily attaches GeoSPARQL geometries and GeoNames feature codes to extracted place mentions using deterministic gazetteer lookups (no LLM involvement). Re-running it on ontology refresh is mechanical and atomic.
 
-You’ll know the modular approach is working when (a) your AI Search slice retrieval naturally returns predicates from multiple namespaces for the same chunk, (b) Wikidata QIDs dominate the entity nodes in Neo4j (with `myorg:` only for genuinely-novel entities), (c) Cypher queries can traverse from a fact through its lineage back to the source article without joins or custom logic, and (d) you can swap one ontology out (say, replacing IPTC with something newer for media topics) without touching anything else in the pipeline.
+You’ll know the modular approach is working when (a) your AI Search slice retrieval naturally returns predicates from multiple namespaces for the same chunk, (b) Wikidata QIDs dominate the entity nodes in Neo4j (with `myorg:` only for genuinely-novel entities), (c) Cypher queries can traverse from a fact through its lineage back to the source article without joins or custom logic, (d) place nodes carry both Wikidata QIDs and GeoNames URIs as `owl:sameAs` so either lookup path resolves to the same node, (e) spatial-containment queries in Cypher (`MATCH (e:Event)-[:HAS_PLACE]->(:Place)-[:SF_WITHIN*]->(country:Place {label:"X"})`) work without any per-event country tagging, and (f) you can swap one ontology out (say, replacing IPTC with something newer for media topics) without touching anything else in the pipeline.
 
 ### J.11 Sources for this section
 
@@ -2732,5 +2931,8 @@ You’ll know the modular approach is working when (a) your AI Search slice retr
 - schema.org, *NewsArticle* and related types. The most widely-deployed news vocabulary; aligned with rNews.
 - Wikidata property catalog and the Feng et al. pre-filter recipe (Part B.2). Canonical IRIs for domain entities and stable predicates.
 - W3C, *PROV-O: The PROV Ontology*. Lineage as the inter-ontology connective tissue.
+- OGC, *GeoSPARQL 1.1: A Geographic Query Language for RDF Data* (OGC 22-047r1, 2024). Spatial structure ontology — Feature/Geometry, WKT serialization, sfWithin/sfContains/sfIntersects topological relations.
+- GeoNames, *Ontology v3.3* (`gn:` namespace) and the gazetteer dumps (cities5000, admin1CodesASCII, admin2Codes, countryInfo). Place feature-code taxonomy and the canonical place IRI registry interoperable with Wikidata.
 - Garijo et al., *Best Practices for Implementing FAIR Vocabularies and Ontologies on the Web*. Modular ontology design pattern, alignment file conventions.
 - Neo4j Labs, *neosemantics (n10s) — Importing Ontologies*. The `n10s.onto.import.fetch` and `n10s.nsprefixes.add` operations used in Stage 6.
+- Neo4j, *Spatial values and Point indexes*. The Neo4j 5+ point-index pattern used in Stage 6 for sub-100ms geographic queries.
