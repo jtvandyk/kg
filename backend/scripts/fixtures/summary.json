@@ -1,0 +1,35 @@
+{
+  "edges": {
+    "by_label": {
+      "AFFILIATED_WITH": 80,
+      "ATTENDED": 200,
+      "AUTHORED": 260,
+      "COMMUNICATED_WITH": 350,
+      "LOCATED_IN": 300,
+      "MEMBER_OF": 250,
+      "MENTIONS": 500,
+      "OCCURRED_AT": 60
+    },
+    "by_tenant": {
+      "tenant-alpha": 1413,
+      "tenant-bravo": 389,
+      "tenant-charlie": 198
+    },
+    "total": 2000
+  },
+  "vertices": {
+    "by_label": {
+      "Document": 80,
+      "Event": 60,
+      "Location": 80,
+      "Organization": 80,
+      "Person": 200
+    },
+    "by_tenant": {
+      "tenant-alpha": 361,
+      "tenant-bravo": 89,
+      "tenant-charlie": 50
+    },
+    "total": 500
+  }
+}
